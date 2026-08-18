@@ -1,19 +1,13 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from typing import Optional
 from app.database import get_db
 from app.models.students import Student
 from app.schemas.students import StudentCreate, StudentUpdate, StudentPatch, StudentResponse
+from app.utils.exceptions import NotFoundException, DuplicateException, BadRequestException
 
 router = APIRouter(prefix="/students", tags=["Students"])
-
-def get_student_or_404(db: Session, student_id: int) -> Student:
-    """Helper: fetch a student or raise 404"""
-    student = db.query(Student).filter(Student.id == student_id).first()
-    if not student:
-        raise HTTPException(status_code=404, detail="Student not found")
-    return student
 
 # CREATE
 @router.post("/", response_model=StudentResponse, status_code=201)
@@ -26,7 +20,7 @@ def create_student(student: StudentCreate, db: Session = Depends(get_db)):
         db.refresh(db_student)
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status_code=409, detail="Student with this email already exists.")
+        raise DuplicateException("Student", "email", student.email)
     return db_student
 
 # READ (many)
@@ -59,13 +53,18 @@ def list_students(
 @router.get("/{student_id}", response_model=StudentResponse)
 def get_student(student_id: int, db: Session = Depends(get_db)):
     """Get a specific student by ID"""
-    return get_student_or_404(db, student_id)
+    student = db.query(Student).filter(Student.id == student_id).first()
+    if not student:
+        raise NotFoundException("Student", student_id)
+    return student
 
 # UPDATE (full - PUT)
 @router.put("/{student_id}", response_model=StudentResponse)
 def update_student(student_id: int, student_data: StudentUpdate, db: Session = Depends(get_db)):
     """Fully replace a student's data."""
-    db_student = get_student_or_404(db, student_id)
+    db_student = db.query(Student).filter(Student.id == student_id).first()
+    if not db_student:
+        raise NotFoundException("Student", student_id)
     for field, value in student_data.model_dump().items():
         setattr(db_student, field, value)
     db.commit()
@@ -76,7 +75,9 @@ def update_student(student_id: int, student_data: StudentUpdate, db: Session = D
 @router.patch("/{student_id}", response_model=StudentResponse)
 def patch_student(student_id: int, student_data: StudentPatch, db: Session = Depends(get_db)):
     """Partially update a student, only changing provided fields."""
-    db_student = get_student_or_404(db, student_id)
+    db_student = db.query(Student).filter(Student.id == student_id).first()
+    if not db_student:
+        raise NotFoundException("Student", student_id)
     update_data = student_data.model_dump(exclude_unset=True)
     for field, value in update_data.items():
         setattr(db_student, field, value)
@@ -88,7 +89,11 @@ def patch_student(student_id: int, student_data: StudentPatch, db: Session = Dep
 @router.delete("/{student_id}", status_code=204)
 def delete_student(student_id: int, db: Session = Depends(get_db)):
     """Delete a student"""
-    db_student = get_student_or_404(db, student_id)
+    db_student = db.query(Student).filter(Student.id == student_id).first()
+    if not db_student:
+        raise NotFoundException("Student", student_id)
+    if db_student.is_enrolled:
+        raise BadRequestException("Student", "Cannot delete an active student")
     db.delete(db_student)
     db.commit()
     # 204 No Content - return nothing
